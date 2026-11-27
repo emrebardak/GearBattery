@@ -315,16 +315,20 @@ class Tray
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
     readonly NotifyIcon icon = new NotifyIcon();
     readonly string name, glyph;
+    readonly bool hideWhenOff; // true: icon only appears while the device answers (controller, headset)
     Reading last;
 
-    public Tray(string name, string glyph, ContextMenuStrip menu)
+    public Tray(string name, string glyph, ContextMenuStrip menu, bool hideWhenOff)
     {
-        this.name = name; this.glyph = glyph; icon.ContextMenuStrip = menu; icon.Visible = true;
+        this.name = name; this.glyph = glyph; this.hideWhenOff = hideWhenOff; icon.ContextMenuStrip = menu;
         Show(Reading.Off());
     }
 
+    public bool Visible { get { return icon.Visible; } }
+
     public void Show(Reading r)
     {
+        icon.Visible = r.Online || !hideWhenOff;
         // Device asleep: keep showing the last known value, greyed out.
         bool stale = !r.Online && last != null;
         // Charging with unknown level (-1): keep the last known level.
@@ -363,6 +367,19 @@ class Tray
     public void Hide() { icon.Visible = false; }
 }
 
+// Windows broadcasts WM_DEVICECHANGE / DBT_DEVNODES_CHANGED to top-level windows when any device is plugged in,
+// unplugged, or connects over Bluetooth. Used to refresh right away instead of waiting for the next poll.
+class DeviceWatcher : NativeWindow
+{
+    readonly Action changed;
+    public DeviceWatcher(Action changed) { this.changed = changed; CreateHandle(new CreateParams()); }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x219 && m.WParam.ToInt32() == 7) changed();
+        base.WndProc(ref m);
+    }
+}
+
 static class Program
 {
     [STAThread]
@@ -392,10 +409,10 @@ static class Program
         }
         Application.EnableVisualStyles();
         var menu = new ContextMenuStrip();
-        var kbd = new Tray("A87 Pro", "", menu);   // Segoe MDL2 KeyboardClassic
-        var mouse = new Tray("X1 Pro", "", menu);  // Segoe MDL2 Mouse
-        var headset = new Tray("G435", "", menu); // Segoe MDL2 Headphone
-        var pad = new Tray("DualSense", "", menu); // Segoe MDL2 Game controller
+        var kbd = new Tray("A87 Pro", "", menu, false);   // Segoe MDL2 KeyboardClassic
+        var mouse = new Tray("X1 Pro", "", menu, false);  // Segoe MDL2 Mouse
+        var headset = new Tray("G435", "", menu, true); // Segoe MDL2 Headphone
+        var pad = new Tray("DualSense", "", menu, true); // Segoe MDL2 Game controller
         var timer = new Timer { Interval = 100 };
         bool busy = false;
         int tick = 0;
@@ -408,7 +425,8 @@ static class Program
             {
                 mouse.Show(await Task.Run(() => Gear.Mouse()));
                 kbd.Show(await Task.Run(() => Gear.Keyboard()));
-                if (withHeadset) headset.Show(await Task.Run(() => G435.Read()));
+                // While the headset icon is hidden (headset off), check every minute so it shows up soon after power-on.
+                if (withHeadset || !headset.Visible) headset.Show(await Task.Run(() => G435.Read()));
                 pad.Show(await Task.Run(() => Gear.DualSense()));
             }
             finally { busy = false; }
@@ -417,7 +435,13 @@ static class Program
         menu.Items.Add("Refresh", null, async (s, e) => await poll(true));
         menu.Items.Add("Exit", null, (s, e) => { mouse.Hide(); kbd.Hide(); headset.Hide(); pad.Hide(); Application.Exit(); });
         timer.Tick += async (s, e) => { timer.Interval = 60000; await poll(tick++ % 5 == 0); };
+
+        // Plug/unplug or Bluetooth connect: refresh 2 s later (devices need a moment to start answering).
+        var soon = new Timer { Interval = 2000 };
+        soon.Tick += async (s, e) => { if (busy) return; soon.Stop(); await poll(true); };
+        var watcher = new DeviceWatcher(() => { soon.Stop(); soon.Start(); });
         timer.Start();
         Application.Run();
+        GC.KeepAlive(watcher);
     }
 }

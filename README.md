@@ -13,6 +13,13 @@ One tray icon per device: a small device symbol on top and the battery percentag
 
 Hover an icon for details. Right-click for **Refresh** and **Exit**.
 
+The controller and headset icons only appear while those devices are connected. The mouse and keyboard icons
+stay visible, and turn gray while the device sleeps. GearBattery refreshes about 2 s after any device is
+plugged in, unplugged or connected over Bluetooth.
+
+Windows 11 puts new tray icons in the hidden overflow (the **^** arrow). To pin them, open Settings ›
+Personalization › Taskbar › Other system tray icons, and switch on the **GearBattery** entries.
+
 ## Supported devices
 
 | Device | Connection | Level | Charging |
