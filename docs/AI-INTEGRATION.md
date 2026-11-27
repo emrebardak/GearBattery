@@ -19,7 +19,7 @@ Output is a JSON array with one object per known device, always in the same orde
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | Stable key: `mouse`, `keyboard`, `headset` |
+| `id` | string | Stable key: `mouse`, `keyboard`, `headset`, `controller` |
 | `name` | string | Display name, e.g. `ATK X1 Pro` |
 | `online` | bool | `false` when the device is off, asleep, unplugged, or did not answer in time |
 | `level` | int or null | Battery 0–100. `null` when offline, or when the device can't report it (ATK keyboard while charging) |

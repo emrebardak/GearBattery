@@ -35,7 +35,15 @@ static class Hid
     }
 
     // Returns device path of the collection with this pid + usage page, or null. inLen = input report length.
-    public static string Find(string pid, ushort usagePage, out int inLen)
+    // pid is "vvvv&pid_pppp" (USB path form). Bluetooth paths look like "vid&0002vvvv_pid&pppp"; pass bluetooth=true.
+    public static string Find(string pid, ushort usagePage, out int inLen) { return FindPath("vid_" + pid, usagePage, out inLen); }
+
+    public static string FindBluetooth(string vid, string pid, ushort usagePage, out int inLen)
+    {
+        return FindPath("vid&0002" + vid + "_pid&" + pid, usagePage, out inLen);
+    }
+
+    static string FindPath(string part, ushort usagePage, out int inLen)
     {
         inLen = 0;
         Guid g; HidD_GetHidGuid(out g);
@@ -50,7 +58,7 @@ static class Hid
                 int req;
                 if (!SetupDiGetDeviceInterfaceDetail(set, ref did, buf, 2048, out req, IntPtr.Zero)) continue;
                 string path = Marshal.PtrToStringUni(buf + 4);
-                if (path.ToLowerInvariant().IndexOf("vid_" + pid) < 0) continue;
+                if (path.ToLowerInvariant().IndexOf(part) < 0) continue;
                 using (var h = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                 {
                     if (h.IsInvalid) continue;
@@ -87,6 +95,14 @@ static class Hid
             }
         }
         catch { return null; }
+    }
+
+    [DllImport("hid.dll")] static extern bool HidD_GetFeature(SafeFileHandle h, byte[] buf, int len);
+
+    public static bool GetFeature(SafeFileHandle h, byte reportId, int len)
+    {
+        var b = new byte[len]; b[0] = reportId;
+        return HidD_GetFeature(h, b, len);
     }
 
     // Raw read/write stream for multi-step protocols. Caller disposes.
@@ -240,6 +256,50 @@ static class Gear
         return path == null ? Reading.Off() : KeyboardBattery(path, len);
     }
 
+    // Sony DualSense (054C:0CE6) and DualSense Edge (054C:0DF2), USB or Bluetooth. Read-only: the controller
+    // streams input reports constantly; the status byte holds battery (low nibble 0-10) and charge state (high nibble).
+    // USB: report 0x01, status at [53]. Bluetooth: report 0x31, status at [54]. Bluetooth sends short 0x01 reports
+    // (no battery) until feature report 0x05 (calibration) is read, which is what Steam and Linux hid-playstation do.
+    public static Reading DualSense()
+    {
+        foreach (var pid in new[] { "0ce6", "0df2" })
+        {
+            int len; string path = Hid.Find("054c&pid_" + pid, 0x0001, out len);
+            if (path != null) { var r = DualSenseRead(path, len, false); if (r.Online) return r; }
+            path = Hid.FindBluetooth("054c", pid, 0x0001, out len);
+            if (path != null) { var r = DualSenseRead(path, len, true); if (r.Online) return r; }
+        }
+        return Reading.Off();
+    }
+
+    static Reading DualSenseRead(string path, int len, bool bluetooth)
+    {
+        try
+        {
+            using (var fs = Hid.Open(path))
+            {
+                if (fs == null) return Reading.Off();
+                if (bluetooth) Hid.GetFeature(fs.SafeFileHandle, 0x05, 41);
+                var end = DateTime.UtcNow.AddMilliseconds(1500);
+                var b = new byte[len];
+                while (true)
+                {
+                    int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
+                    if (left <= 0) return Reading.Off();
+                    var t = fs.ReadAsync(b, 0, len);
+                    if (!t.Wait(left)) return Reading.Off();
+                    int at = b[0] == 0x01 && t.Result >= 54 ? 53 : b[0] == 0x31 && t.Result >= 55 ? 54 : -1;
+                    if (at < 0) continue; // short Bluetooth report, wait for a full one
+                    int cap = b[at] & 0x0F, state = b[at] >> 4; // state: 0 on battery, 1 charging, 2 full
+                    if (state == 2) return Reading.On(100, true);
+                    if (state > 2) return Reading.Off(); // charging error / temperature states
+                    return Reading.On(Math.Min(cap * 10 + 5, 100), state == 1);
+                }
+            }
+        }
+        catch { return Reading.Off(); }
+    }
+
     // Reply [02 96 24 level charge]. The firmware gives no level while charging (ATK HUB hides it too): Level = -1.
     static Reading KeyboardBattery(string path, int len)
     {
@@ -316,7 +376,8 @@ static class Program
             foreach (var p in new[] {
                 Tuple.Create("mouse", "ATK X1 Pro", (Func<Reading>)Gear.Mouse),
                 Tuple.Create("keyboard", "ATK A87 Pro", (Func<Reading>)Gear.Keyboard),
-                Tuple.Create("headset", "Logitech G435", (Func<Reading>)G435.Read) })
+                Tuple.Create("headset", "Logitech G435", (Func<Reading>)G435.Read),
+                Tuple.Create("controller", "Sony DualSense", (Func<Reading>)Gear.DualSense) })
             {
                 var r = p.Item3();
                 string level = r.Online && r.Level >= 0 ? r.Level.ToString() : "null";
@@ -334,6 +395,7 @@ static class Program
         var kbd = new Tray("A87 Pro", "", menu);   // Segoe MDL2 KeyboardClassic
         var mouse = new Tray("X1 Pro", "", menu);  // Segoe MDL2 Mouse
         var headset = new Tray("G435", "", menu); // Segoe MDL2 Headphone
+        var pad = new Tray("DualSense", "", menu); // Segoe MDL2 Game controller
         var timer = new Timer { Interval = 100 };
         bool busy = false;
         int tick = 0;
@@ -347,12 +409,13 @@ static class Program
                 mouse.Show(await Task.Run(() => Gear.Mouse()));
                 kbd.Show(await Task.Run(() => Gear.Keyboard()));
                 if (withHeadset) headset.Show(await Task.Run(() => G435.Read()));
+                pad.Show(await Task.Run(() => Gear.DualSense()));
             }
             finally { busy = false; }
         };
 
         menu.Items.Add("Refresh", null, async (s, e) => await poll(true));
-        menu.Items.Add("Exit", null, (s, e) => { mouse.Hide(); kbd.Hide(); headset.Hide(); Application.Exit(); });
+        menu.Items.Add("Exit", null, (s, e) => { mouse.Hide(); kbd.Hide(); headset.Hide(); pad.Hide(); Application.Exit(); });
         timer.Tick += async (s, e) => { timer.Interval = 60000; await poll(tick++ % 5 == 0); };
         timer.Start();
         Application.Run();

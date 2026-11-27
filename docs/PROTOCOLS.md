@@ -123,3 +123,31 @@ Charging is not reported. If the headset is off, no battery pattern is found, an
 
 The other G435 dongle (`046D:0ACB`) uses a different bridge, through report 6 with feature reads. See the
 upstream repo. GearBattery does not implement it yet.
+
+---
+
+## Sony DualSense / DualSense Edge
+
+| | |
+|---|---|
+| Interfaces | USB `054C:0CE6` (Edge `0DF2`); Bluetooth path form `vid&0002054c_pid&0ce6` |
+| Collection | usage page `0x0001` (Generic Desktop, game pad). USB input length 64, Bluetooth 78 |
+| Source | Linux `hid-playstation` driver (`dualsense_input_report.status`) |
+
+Read-only. The controller streams input reports by itself, so nothing is written.
+
+- **USB:** input report `0x01`. Status byte at `[53]`.
+- **Bluetooth:** by default the controller sends short `0x01` reports (10 bytes, no battery). Reading
+  **feature report `0x05`** (calibration, 41 bytes) switches it to full `0x31` reports, the same switch Steam
+  and Linux use. Status byte at `[54]` (the `0x31` report has one extra sequence byte).
+
+Status byte:
+
+```
+low nibble   battery 0..10  ->  percent = min(n * 10 + 5, 100)
+high nibble  0 = on battery, 1 = charging, 2 = full, 0xA/0xB/0xF = charge error (treated as offline)
+```
+
+Example (USB): `[53] = 0x10` means charging, battery band 0, shown as 5%.
+
+The level comes in 10% steps; that is the controller's own resolution.

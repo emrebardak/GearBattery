@@ -20,6 +20,7 @@ Hover an icon for details. Right-click for **Refresh** and **Exit**.
 | ATK X1 Pro mouse | 8K dongle (`373B:101B`) or USB cable (`373B:1016`) | yes | yes |
 | ATK A87 Pro keyboard | 2.4 GHz dongle (`373B:111F`) or USB cable (`373B:111E`) | yes (not reported while charging) | yes |
 | Logitech G435 headset | Lightspeed dongle (`046D:0ADF`) | yes (from voltage) | no |
+| Sony DualSense / DualSense Edge | USB cable or Bluetooth (`054C:0CE6`, `054C:0DF2`) | yes (10% steps) | yes |
 
 Other ATK mice and keyboards on the same platforms probably work with only a PID change. See [docs/PROTOCOLS.md](docs/PROTOCOLS.md).
 
@@ -56,7 +57,8 @@ To only build it, run `.\build.ps1`. The output goes to `bin\GearBattery.exe`.
 [
   {"id": "mouse", "name": "ATK X1 Pro", "online": true, "level": 95, "charging": false},
   {"id": "keyboard", "name": "ATK A87 Pro", "online": true, "level": null, "charging": true},
-  {"id": "headset", "name": "Logitech G435", "online": true, "level": 38, "charging": false}
+  {"id": "headset", "name": "Logitech G435", "online": true, "level": 38, "charging": false},
+  {"id": "controller", "name": "Sony DualSense", "online": true, "level": 5, "charging": true}
 ]
 ```
 
