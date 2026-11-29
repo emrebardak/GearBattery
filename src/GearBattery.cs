@@ -220,10 +220,17 @@ class Reading
 static class Gear
 {
     // 101B = 8K wireless dongle, 1016 = mouse plugged in by cable (charging). Same protocol on both.
-    public static Reading Mouse()
+    public static Reading Mouse() { return Mouse(true); }
+
+    // A battery request over the air restarts the device's sleep timer (measured on the A87: it never slept
+    // with 1-minute polling, and slept after ~3 min without). So the tray only asks over the air while the
+    // device is in use (wireless=false otherwise) and returns null = "no new reading, keep the last one".
+    // Cable connections are always read: the device is powered then.
+    public static Reading Mouse(bool wireless)
     {
-        var r = MouseVia("373b&pid_101b");
-        return r.Online ? r : MouseVia("373b&pid_1016");
+        if (wireless) { var r = MouseVia("373b&pid_101b"); if (r.Online) return r; }
+        var cable = MouseVia("373b&pid_1016");
+        return cable.Online || wireless ? cable : null;
     }
 
     static Reading MouseVia(string pid)
@@ -239,7 +246,11 @@ static class Gear
     }
 
     // 111F = 2.4 GHz dongle (ask dongle if the keyboard is connected first), 111E = keyboard on its USB cable.
-    public static Reading Keyboard()
+    public static Reading Keyboard() { return Keyboard(true); }
+
+    // The [AA FD] link status is answered by the dongle itself and does not keep the keyboard awake
+    // (it slept normally while this was sent every 15 s). Only the battery request goes over the air.
+    public static Reading Keyboard(bool wireless)
     {
         int len; string path = Hid.Find("373b&pid_111f", 0xFF60, out len);
         if (path != null)
@@ -248,6 +259,7 @@ static class Gear
             var st = Hid.Query(path, len, s, x => x[1] == 0x55 && x[2] == 0xFD, 1000);
             if (st != null && st[3] != 2) // 2 = keyboard disconnected / asleep
             {
+                if (!wireless) return null; // awake but idle: don't restart its sleep timer
                 var viaDongle = KeyboardBattery(path, len);
                 if (viaDongle.Online) return viaDongle;
             }
@@ -328,6 +340,7 @@ class Tray
 
     public void Show(Reading r)
     {
+        if (r == null) return; // no new reading this round: keep the icon as it is
         icon.Visible = r.Online || !hideWhenOff;
         // Device asleep: keep showing the last known value, greyed out.
         bool stale = !r.Online && last != null;
@@ -369,13 +382,29 @@ class Tray
 
 // Windows broadcasts WM_DEVICECHANGE / DBT_DEVNODES_CHANGED to top-level windows when any device is plugged in,
 // unplugged, or connects over Bluetooth. Used to refresh right away instead of waiting for the next poll.
+// Also listens to keyboard Raw Input (RIDEV_INPUTSINK, no hook, no added key latency) to know when a key was
+// last pressed, so the keyboard is only asked for its battery while it's in use.
 class DeviceWatcher : NativeWindow
 {
+    [StructLayout(LayoutKind.Sequential)] struct RID { public ushort page, usage; public uint flags; public IntPtr target; }
+    [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RID[] d, uint n, uint size);
+
     readonly Action changed;
-    public DeviceWatcher(Action changed) { this.changed = changed; CreateHandle(new CreateParams()); }
+    public int LastKeyTick = Environment.TickCount; // counts as "just used" at startup, for a first reading
+
+    public DeviceWatcher(Action changed)
+    {
+        this.changed = changed; CreateHandle(new CreateParams());
+        var rid = new RID { page = 1, usage = 6, flags = 0x100, target = Handle }; // keyboards, even when not focused
+        RegisterRawInputDevices(new[] { rid }, 1, (uint)Marshal.SizeOf(typeof(RID)));
+    }
+
+    public bool KeyboardUsedWithin(int ms) { return unchecked(Environment.TickCount - LastKeyTick) < ms; }
+
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x219 && m.WParam.ToInt32() == 7) changed();
+        if (m.Msg == 0x00FF) LastKeyTick = Environment.TickCount; // WM_INPUT
+        else if (m.Msg == 0x219 && m.WParam.ToInt32() == 7) changed();
         base.WndProc(ref m);
     }
 }
@@ -417,29 +446,36 @@ static class Program
         bool busy = false;
         int tick = 0;
 
+        DeviceWatcher watcher = null;
+        Point lastCursor = new Point(-1, -1);
+
         // Headset read takes ~1.2 s and talks to the headset radio, so only every 5 minutes (or on Refresh).
-        Func<bool, Task> poll = async (withHeadset) =>
+        // Mouse/keyboard are asked over the air only if used since the last poll (see Gear.Mouse), so they can sleep.
+        Func<bool, bool, Task> poll = async (withHeadset, all) =>
         {
             if (busy) return; busy = true;
             try
             {
-                mouse.Show(await Task.Run(() => Gear.Mouse()));
-                kbd.Show(await Task.Run(() => Gear.Keyboard()));
+                var cursor = Cursor.Position;
+                bool mouseUsed = all || cursor != lastCursor; lastCursor = cursor;
+                bool keysUsed = all || watcher.KeyboardUsedWithin(65000);
+                mouse.Show(await Task.Run(() => Gear.Mouse(mouseUsed)));
+                kbd.Show(await Task.Run(() => Gear.Keyboard(keysUsed)));
                 // While the headset icon is hidden (headset off), check every minute so it shows up soon after power-on.
-                if (withHeadset || !headset.Visible) headset.Show(await Task.Run(() => G435.Read()));
+                if (withHeadset || all || !headset.Visible) headset.Show(await Task.Run(() => G435.Read()));
                 pad.Show(await Task.Run(() => Gear.DualSense()));
             }
             finally { busy = false; }
         };
 
-        menu.Items.Add("Refresh", null, async (s, e) => await poll(true));
+        menu.Items.Add("Refresh", null, async (s, e) => await poll(true, true));
         menu.Items.Add("Exit", null, (s, e) => { mouse.Hide(); kbd.Hide(); headset.Hide(); pad.Hide(); Application.Exit(); });
-        timer.Tick += async (s, e) => { timer.Interval = 60000; await poll(tick++ % 5 == 0); };
+        timer.Tick += async (s, e) => { timer.Interval = 60000; await poll(tick++ % 5 == 0, tick == 1); }; // first tick reads everything
 
         // Plug/unplug or Bluetooth connect: refresh 2 s later (devices need a moment to start answering).
         var soon = new Timer { Interval = 2000 };
-        soon.Tick += async (s, e) => { if (busy) return; soon.Stop(); await poll(true); };
-        var watcher = new DeviceWatcher(() => { soon.Stop(); soon.Start(); });
+        soon.Tick += async (s, e) => { if (busy) return; soon.Stop(); await poll(true, true); };
+        watcher = new DeviceWatcher(() => { soon.Stop(); soon.Start(); });
         timer.Start();
         Application.Run();
         GC.KeepAlive(watcher);

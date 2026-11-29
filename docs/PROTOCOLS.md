@@ -67,6 +67,12 @@ send  00 02 96 24 00...
 reply 00 02 96 24 <level> <charge>
 ```
 
+**Sleep:** the battery request goes over the air and **restarts the keyboard's sleep timer**. Measured: with
+a battery request every minute, the keyboard never slept in 21 minutes. Without it, the keyboard slept about
+3–4 minutes after the last keypress. The `AA FD` link-status query is answered by the dongle and does not
+affect sleep. GearBattery therefore sends the battery request only if a key was pressed in the last minute,
+using keyboard Raw Input. It applies the same rule to the mouse, based on cursor movement.
+
 `charge` 0 means on battery, and `level` is valid. When `charge` != 0 the keyboard is charging and `level` is
 **not valid** (it reads 0). ATK HUB also hides the level while charging. GearBattery then shows the last known
 level in green, or `+` if it has none.
