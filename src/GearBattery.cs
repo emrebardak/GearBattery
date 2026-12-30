@@ -1,5 +1,6 @@
 // GearBattery: Windows tray icons showing the battery of wireless gear.
-//   ATK X1 Pro mouse, ATK A87 Pro keyboard (dongle or cable), Logitech G435 headset.
+//   Mice: ATK X1 Pro, ATK A9 Dragonfly. Keyboards: ATK A87 Pro (dongle or cable), Yunzii RT75 Pro (dongle).
+//   Headsets: Logitech G435, HyperX Cloud II Wireless. Controllers: Sony DualSense.
 // Protocol details: docs/PROTOCOLS.md. Build: build.ps1. CLI: GearBattery.exe --print | --json
 // SPDX-License-Identifier: MIT
 using System;
@@ -8,6 +9,7 @@ using System.Drawing;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32.SafeHandles;
@@ -36,14 +38,21 @@ static class Hid
 
     // Returns device path of the collection with this pid + usage page, or null. inLen = input report length.
     // pid is "vvvv&pid_pppp" (USB path form). Bluetooth paths look like "vid&0002vvvv_pid&pppp"; pass bluetooth=true.
-    public static string Find(string pid, ushort usagePage, out int inLen) { return FindPath("vid_" + pid, usagePage, out inLen); }
+    public static string Find(string pid, ushort usagePage, out int inLen) { return FindPath("vid_" + pid, usagePage, 0, out inLen); }
+
+    // Same, for a collection that is read through feature reports of this length (report ID byte included).
+    public static string FindFeature(string pid, ushort usagePage, int featLen)
+    {
+        int inLen; return FindPath("vid_" + pid, usagePage, featLen, out inLen);
+    }
 
     public static string FindBluetooth(string vid, string pid, ushort usagePage, out int inLen)
     {
-        return FindPath("vid&0002" + vid + "_pid&" + pid, usagePage, out inLen);
+        return FindPath("vid&0002" + vid + "_pid&" + pid, usagePage, 0, out inLen);
     }
 
-    static string FindPath(string part, ushort usagePage, out int inLen)
+    // featLen 0 = any
+    static string FindPath(string part, ushort usagePage, int featLen, out int inLen)
     {
         inLen = 0;
         Guid g; HidD_GetHidGuid(out g);
@@ -65,7 +74,7 @@ static class Hid
                     IntPtr p; CAPS c;
                     if (!HidD_GetPreparsedData(h, out p)) continue;
                     HidP_GetCaps(p, out c); HidD_FreePreparsedData(p);
-                    if (c.UsagePage == usagePage) { inLen = c.InLen; return path; }
+                    if (c.UsagePage == usagePage && (featLen == 0 || c.FeatLen == featLen)) { inLen = c.InLen; return path; }
                 }
             }
             return null;
@@ -98,6 +107,27 @@ static class Hid
     }
 
     [DllImport("hid.dll")] static extern bool HidD_GetFeature(SafeFileHandle h, byte[] buf, int len);
+
+    [DllImport("hid.dll")] static extern bool HidD_SetFeature(SafeFileHandle h, byte[] buf, int len);
+    [DllImport("hid.dll")] static extern bool HidD_GetInputReport(SafeFileHandle h, byte[] buf, int len);
+
+    public static bool GetInputReport(SafeFileHandle h, byte reportId, int len)
+    {
+        var b = new byte[len]; b[0] = reportId;
+        return HidD_GetInputReport(h, b, len);
+    }
+
+    // Sends a feature report, waits, and reads the reply as a feature report of the same length. Null on error.
+    public static byte[] FeatureQuery(string path, byte[] report, int waitMs)
+    {
+        using (var h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+        {
+            if (h.IsInvalid || !HidD_SetFeature(h, report, report.Length)) return null;
+            Thread.Sleep(waitMs);
+            var b = new byte[report.Length];
+            return HidD_GetFeature(h, b, b.Length) ? b : null;
+        }
+    }
 
     public static bool GetFeature(SafeFileHandle h, byte reportId, int len)
     {
@@ -210,9 +240,50 @@ static class G435
     }
 }
 
+// HyperX Cloud II Wireless, Kingston dongle 0951:1718 (the HP dongles 03F0:0696 / 03F0:018B use another protocol).
+static class CloudII
+{
+    public static Reading Read()
+    {
+        int len; string path = Hid.Find("0951&pid_1718", 0xFF13, out len);
+        if (path == null) return null; // dongle not plugged in
+        var level = Ask(path, len, 2);
+        if (level == null || level[7] > 100) return Reading.Off(); // headset off: the dongle stays silent
+        var charge = Ask(path, len, 3);
+        return Reading.On(level[7], charge != null && charge[4] == 1);
+    }
+
+    static byte[] Ask(string path, int len, byte cmd)
+    {
+        try
+        {
+            using (var fs = Hid.Open(path))
+            {
+                if (fs == null) return null;
+                Hid.GetInputReport(fs.SafeFileHandle, 6, len); // the dongle can reject the write without this read
+                var q = new byte[62];
+                new byte[] { 0x06, 0, 0x02, 0, 0x9A, 0, 0, 0x68, 0x4A, 0x8E, 0x0A, 0, 0, 0, 0xBB, cmd }.CopyTo(q, 0);
+                fs.Write(q, 0, q.Length);
+                var end = DateTime.UtcNow.AddMilliseconds(1000);
+                while (true)
+                {
+                    var b = new byte[len];
+                    var t = fs.ReadAsync(b, 0, len);
+                    int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
+                    if (left <= 0 || !t.Wait(left)) return null;
+                    if (b[0] == 0x0B && b[2] == 0xBB && b[3] == cmd) return b;
+                }
+            }
+        }
+        catch { return null; }
+    }
+}
+
 class Reading
 {
     public bool Online; public int Level; public bool Charging;
+    public string Name; // set when a category has several models; null = the category's default name
+    public Reading As(string name) { Name = name; return this; }
     public static Reading Off() { return new Reading(); }
     public static Reading On(int level, bool charging) { var r = new Reading(); r.Online = true; r.Level = level; r.Charging = charging; return r; }
 }
@@ -228,9 +299,24 @@ static class Gear
     // Cable connections are always read: the device is powered then.
     public static Reading Mouse(bool wireless)
     {
-        if (wireless) { var r = MouseVia("373b&pid_101b"); if (r.Online) return r; }
+        if (wireless)
+        {
+            var r = MouseVia("373b&pid_101b"); if (r.Online) return r;
+            var a9 = DragonflyA9(); if (a9 != null) return a9.As("ATK A9 Dragonfly");
+        }
         var cable = MouseVia("373b&pid_1016");
         return cable.Online || wireless ? cable : null;
+    }
+
+    // A9 Dragonfly dongle: same protocol as the X1 Pro. Null = dongle not plugged in.
+    // Command 3 is answered by the dongle itself: [6] = 0 while the mouse sleeps. The battery request would only time out then.
+    static Reading DragonflyA9()
+    {
+        int len; string path = Hid.Find("373b&pid_11d9", 0xFF02, out len);
+        if (path == null) return null;
+        var q = new byte[17]; q[0] = 8; q[1] = 3; q[16] = 0x4A;
+        var link = Hid.Query(path, len, q, x => x[0] == 8 && x[1] == 3, 500);
+        return link != null && link[2] == 0 && link[6] == 0 ? Reading.Off() : MouseVia("373b&pid_11d9");
     }
 
     static Reading MouseVia(string pid)
@@ -245,12 +331,45 @@ static class Gear
         return Reading.On(b[6], b[7] != 0);
     }
 
-    // 111F = 2.4 GHz dongle (ask dongle if the keyboard is connected first), 111E = keyboard on its USB cable.
+    // The RT75 Pro receiver answers from its own state, so it is asked even while the keyboard is idle.
     public static Reading Keyboard() { return Keyboard(true); }
 
+    public static Reading Keyboard(bool wireless)
+    {
+        var a87 = A87Pro(wireless);
+        if (a87 == null || a87.Online) return a87;
+        var rt75 = Rt75Pro();
+        return rt75 == null ? a87 : rt75.As("Yunzii RT75 Pro");
+    }
+
+    public static Reading Headset()
+    {
+        var g435 = G435.Read(); if (g435.Online) return g435;
+        var cloud = CloudII.Read();
+        return cloud == null ? g435 : cloud.As("HyperX Cloud II Wireless");
+    }
+
+    // Yunzii RT75 Pro over its 2.4 GHz receiver (3151:5038). The receiver reports the keyboard's level itself.
+    // Not available over the USB cable (3151:5030) or Bluetooth, and there is no charging flag.
+    // Reply: [2] battery %, [4] 0 = keyboard online, [7] paired kind (1 keyboard, 2 mouse, 3 both).
+    static Reading Rt75Pro()
+    {
+        string path = Hid.FindFeature("3151&pid_5038", 0xFFFF, 65);
+        if (path == null) return null; // receiver not plugged in
+        var q = new byte[65]; q[1] = 0xF7; q[8] = 0x08; // [8] = 0xFF - sum of [1..7]
+        for (int i = 0; i < 3; i++) // the vendor app shares this channel, so a reply can belong to its request
+        {
+            var b = Hid.FeatureQuery(path, q, 100);
+            if (b == null || (b[7] != 1 && b[7] != 3) || b[4] > 1 || b[2] > 100) continue;
+            return b[4] == 0 && b[2] > 0 ? Reading.On(b[2], false) : Reading.Off();
+        }
+        return Reading.Off();
+    }
+
+    // 111F = 2.4 GHz dongle (ask dongle if the keyboard is connected first), 111E = keyboard on its USB cable.
     // The [AA FD] link status is answered by the dongle itself and does not keep the keyboard awake
     // (it slept normally while this was sent every 15 s). Only the battery request goes over the air.
-    public static Reading Keyboard(bool wireless)
+    static Reading A87Pro(bool wireless)
     {
         int len; string path = Hid.Find("373b&pid_111f", 0xFF60, out len);
         if (path != null)
@@ -345,7 +464,7 @@ class Tray
         // Device asleep: keep showing the last known value, greyed out.
         bool stale = !r.Online && last != null;
         // Charging with unknown level (-1): keep the last known level.
-        if (r.Online && r.Level < 0) r = Reading.On(last != null ? last.Level : -1, r.Charging);
+        if (r.Online && r.Level < 0) r = Reading.On(last != null ? last.Level : -1, r.Charging).As(r.Name);
         if (r.Online) last = r;
         Reading v = r.Online ? r : last;
 
@@ -371,7 +490,7 @@ class Tray
             if (old != null) { DestroyIcon(old.Handle); old.Dispose(); }
         }
 
-        string tip = name + ": " + (v == null ? "not connected" : v.Level < 0 ? "level unknown" : v.Level + "%");
+        string tip = (r.Name ?? (v != null ? v.Name : null) ?? name) + ": " + (v == null ? "not connected" : v.Level < 0 ? "level unknown" : v.Level + "%");
         if (v != null && v.Charging) tip += " (charging)";
         if (stale) tip += " (asleep, last known)";
         icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
@@ -422,13 +541,13 @@ static class Program
             foreach (var p in new[] {
                 Tuple.Create("mouse", "ATK X1 Pro", (Func<Reading>)Gear.Mouse),
                 Tuple.Create("keyboard", "ATK A87 Pro", (Func<Reading>)Gear.Keyboard),
-                Tuple.Create("headset", "Logitech G435", (Func<Reading>)G435.Read),
+                Tuple.Create("headset", "Logitech G435", (Func<Reading>)Gear.Headset),
                 Tuple.Create("controller", "Sony DualSense", (Func<Reading>)Gear.DualSense) })
             {
                 var r = p.Item3();
                 string level = r.Online && r.Level >= 0 ? r.Level.ToString() : "null";
                 if (json)
-                    lines.Add("  {\"id\": \"" + p.Item1 + "\", \"name\": \"" + p.Item2 + "\", \"online\": " + (r.Online ? "true" : "false")
+                    lines.Add("  {\"id\": \"" + p.Item1 + "\", \"name\": \"" + (r.Name ?? p.Item2) + "\", \"online\": " + (r.Online ? "true" : "false")
                         + ", \"level\": " + level + ", \"charging\": " + (r.Online && r.Charging ? "true" : "false") + "}");
                 else
                     Console.WriteLine(p.Item1 + ": " + (!r.Online ? "offline" : (r.Level >= 0 ? r.Level + "%" : "level unknown") + (r.Charging ? " (charging)" : "")));
@@ -442,7 +561,7 @@ static class Program
         var mouse = new Tray("X1 Pro", "", menu, false);  // Segoe MDL2 Mouse
         var headset = new Tray("G435", "", menu, true); // Segoe MDL2 Headphone
         var pad = new Tray("DualSense", "", menu, true); // Segoe MDL2 Game controller
-        var timer = new Timer { Interval = 100 };
+        var timer = new System.Windows.Forms.Timer { Interval = 100 };
         bool busy = false;
         int tick = 0;
 
@@ -462,7 +581,7 @@ static class Program
                 mouse.Show(await Task.Run(() => Gear.Mouse(mouseUsed)));
                 kbd.Show(await Task.Run(() => Gear.Keyboard(keysUsed)));
                 // While the headset icon is hidden (headset off), check every minute so it shows up soon after power-on.
-                if (withHeadset || all || !headset.Visible) headset.Show(await Task.Run(() => G435.Read()));
+                if (withHeadset || all || !headset.Visible) headset.Show(await Task.Run(() => Gear.Headset()));
                 pad.Show(await Task.Run(() => Gear.DualSense()));
             }
             finally { busy = false; }
@@ -473,7 +592,7 @@ static class Program
         timer.Tick += async (s, e) => { timer.Interval = 60000; await poll(tick++ % 5 == 0, tick == 1); }; // first tick reads everything
 
         // Plug/unplug or Bluetooth connect: refresh 2 s later (devices need a moment to start answering).
-        var soon = new Timer { Interval = 2000 };
+        var soon = new System.Windows.Forms.Timer { Interval = 2000 };
         soon.Tick += async (s, e) => { if (busy) return; soon.Stop(); await poll(true, true); };
         watcher = new DeviceWatcher(() => { soon.Stop(); soon.Start(); });
         timer.Start();
