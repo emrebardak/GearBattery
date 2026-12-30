@@ -43,6 +43,16 @@ interface is used instead.
 
 ---
 
+## ATK A9 Dragonfly mouse
+
+Dongle `373B:11D9` ("Wireless mouse 8k dongle-L"). Same collection and packets as the X1 Pro above. The PID on the
+USB cable is not known yet. Captured: `08 04 00 00 00 02 28 00 0F 09 ...` = 40%, not charging, 3849 mV.
+
+Link status, answered by the dongle itself: `08 03 00.. 4A` -> `08 03 00 00 00 01 <online> ...`, 1 = awake, 0 = asleep.
+While asleep, the battery request gets no answer.
+
+---
+
 ## ATK A87 Pro keyboard
 
 | | |
@@ -76,6 +86,25 @@ using keyboard Raw Input. It applies the same rule to the mouse, based on cursor
 `charge` 0 means on battery, and `level` is valid. When `charge` != 0 the keyboard is charging and `level` is
 **not valid** (it reads 0). ATK HUB also hides the level while charging. GearBattery then shows the last known
 level in green, or `+` if it has none.
+
+---
+
+## Yunzii RT75 Pro keyboard
+
+| | |
+|---|---|
+| Interface | `3151:5038` 2.4 GHz dongle. The cable (`3151:5030`) and Bluetooth do not offer the battery |
+| Collection | usage page `0xFFFF`, feature report length 65 (`MI_02`). `MI_01` has another `0xFFFF` collection without feature reports |
+| Source | documented by [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux) and [sharkfin](https://github.com/dniminenn/sharkfin) |
+
+Set feature `00 F7 00 00 00 00 00 00 08 00...` (`[8]` = 0xFF - sum of `[1..7]`), wait 100 ms, get feature:
+
+```
+[2] battery %   [4] 0 = keyboard online   [7] paired kind (1 keyboard, 2 mouse, 3 both)
+```
+
+Captured: `00 00 12 00 00 01 01 01` = 18%, online. No charging flag. The offline value of `[4]` comes from the
+sources above and was not captured here.
 
 ---
 
@@ -129,6 +158,25 @@ Charging is not reported. If the headset is off, no battery pattern is found, an
 
 The other G435 dongle (`046D:0ACB`) uses a different bridge, through report 6 with feature reads. See the
 upstream repo. GearBattery does not implement it yet.
+
+---
+
+## HyperX Cloud II Wireless headset (Kingston dongle)
+
+| | |
+|---|---|
+| Interface | `0951:1718`. The HP dongles (`03F0:0696`, `03F0:018B`) use another protocol |
+| Collection | usage page `0xFF13` (`MI_03&COL03`), in/out length 62 |
+| Source | [HyperHeadset](https://github.com/LennardKittner/HyperHeadset) (MIT), also used by HeadsetControl |
+
+First read input report `06` with `HidD_GetInputReport`; without it the write can fail. Then write 62 bytes:
+
+```
+06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB <cmd> 00...     cmd 2 = battery, 3 = charging
+reply 0B 00 BB 02 ... [7] battery %       reply 0B 00 BB 03 [4] 1 = charging
+```
+
+Captured: `0B 00 BB 02 00 0E 8A 18` = 24%. With the headset off, there is no reply.
 
 ---
 

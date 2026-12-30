@@ -25,8 +25,11 @@ Personalization › Taskbar › Other system tray icons, and switch on the **Gea
 | Device | Connection | Level | Charging |
 |---|---|---|---|
 | ATK X1 Pro mouse | 8K dongle (`373B:101B`) or USB cable (`373B:1016`) | yes | yes |
+| ATK A9 Dragonfly mouse | 8K dongle (`373B:11D9`) | yes | yes (flag not yet seen on real hardware) |
 | ATK A87 Pro keyboard | 2.4 GHz dongle (`373B:111F`) or USB cable (`373B:111E`) | yes (not reported while charging) | yes |
+| Yunzii RT75 Pro keyboard | 2.4 GHz dongle (`3151:5038`) only | yes | no |
 | Logitech G435 headset | Lightspeed dongle (`046D:0ADF`) | yes (from voltage) | no |
+| HyperX Cloud II Wireless headset | Kingston dongle (`0951:1718`) | yes | yes (flag not yet seen on real hardware) |
 | Sony DualSense / DualSense Edge | USB cable or Bluetooth (`054C:0CE6`, `054C:0DF2`) | yes (10% steps) | yes |
 
 Other ATK mice and keyboards on the same platforms probably work with only a PID change. See [docs/PROTOCOLS.md](docs/PROTOCOLS.md).
@@ -81,7 +84,7 @@ Measured on the author's PC: about 0.003% CPU and 24 MB of memory.
 
 ## How it works
 
-The vendor apps (ATK HUB, Logitech's tools) talk to the devices over vendor-specific HID reports. GearBattery sends the same battery requests directly through the Windows HID API (`hid.dll`, `setupapi.dll`). It only sends read and query commands, plus one radio-mode command on the G435 that the battery read needs. It never writes settings or firmware.
+The vendor apps (ATK HUB, Logitech's tools, YUNZII Driver, NGENUITY) talk to the devices over vendor-specific HID reports. GearBattery sends the same battery requests directly through the Windows HID API (`hid.dll`, `setupapi.dll`). It only sends read and query commands, plus one radio-mode command on the G435 that the battery read needs. It never writes settings or firmware.
 
 Protocol notes: [docs/PROTOCOLS.md](docs/PROTOCOLS.md).
 
@@ -102,9 +105,11 @@ New devices are welcome. Read the "Adding a device" section in [docs/AI-INTEGRAT
 ## Credits
 
 - The G435 battery protocol is ported from [deddroid/logitech-g435-battery](https://github.com/deddroid/logitech-g435-battery) (MIT), which builds on portyporty's g435-battery-percentage. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- The HyperX Cloud II Wireless packets come from [LennardKittner/HyperHeadset](https://github.com/LennardKittner/HyperHeadset) (MIT).
+- The RT75 Pro receiver query is documented by [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux) and [sharkfin](https://github.com/dniminenn/sharkfin).
 - The ATK protocols were read from the ATK HUB desktop app.
 
-Not affiliated with ATK or Logitech. All trademarks belong to their owners.
+Not affiliated with ATK, Logitech, Yunzii or HyperX. All trademarks belong to their owners.
 
 ## License
 
